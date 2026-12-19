@@ -1,0 +1,125 @@
+/* Course theme: reveal "white" base + overrides. Noise = blue, data = orange. */
+:root {
+  --noise: #2f6fdb;
+  --data: #d9822b;
+  --ink: #1f2937;
+  --muted: #6b7280;
+  --ok: #1b8a5a;
+  --bad: #c0392b;
+  --panel: #f3f4f6;
+  --line: #d1d5db;
+  --r-main-font: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --r-heading-font: var(--r-main-font);
+  --r-main-font-size: 28px;
+  --r-heading-color: var(--ink);
+  --r-main-color: var(--ink);
+}
+.reveal { font-size: 28px; }
+.reveal h1, .reveal h2, .reveal h3 { text-transform: none; letter-spacing: -0.01em; font-weight: 700; }
+.reveal h2 { font-size: 1.55em; margin-bottom: .5em; text-align: left; }
+.reveal h3 { font-size: 1.05em; color: var(--muted); font-weight: 600; margin: 0 0 .4em; text-align: left; }
+.reveal .slides section { text-align: left; }
+.reveal .slides section.title-slide { text-align: center; }
+.reveal p, .reveal li { line-height: 1.35; }
+.reveal ul, .reveal ol { margin-left: 1em; display: block; }
+.reveal li { margin: .25em 0; }
+.reveal .katex { font-size: 1.05em; }
+.reveal .katex-display { margin: .5em 0; }
+.small { font-size: .72em; }
+.tiny { font-size: .58em; color: var(--muted); }
+.muted { color: var(--muted); }
+.n { color: var(--noise); font-weight: 600; }   /* noise */
+.d { color: var(--data); font-weight: 600; }    /* data */
+.ok { color: var(--ok); font-weight: 600; }
+.bad { color: var(--bad); font-weight: 600; }
+
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 1.2em; align-items: start; }
+.cols.c3 { grid-template-columns: repeat(3, 1fr); }
+.cols.c-wide-left { grid-template-columns: 1.4fr 1fr; }
+.cols.c-wide-right { grid-template-columns: 1fr 1.4fr; }
+
+.box { background: var(--panel); border-left: 6px solid var(--noise); padding: .5em .8em; border-radius: 6px; margin: .5em 0; }
+.box.data { border-color: var(--data); }
+.box.warn { border-color: var(--bad); }
+.box.ok { border-color: var(--ok); color: inherit; font-weight: inherit; }
+.box p, .box ul, .box ol { margin: .2em 0; }
+.box ul, .box ol { margin-left: 1.1em; }
+
+table.t { border-collapse: collapse; font-size: .62em; width: 100%; }
+table.t th, table.t td { border: 1px solid var(--line); padding: .3em .55em; text-align: left; vertical-align: top; }
+table.t th { background: var(--panel); }
+.reveal pre { width: 100%; box-shadow: none; font-size: .5em; }
+.reveal pre code { background: #0f172a; color: #e2e8f0; padding: .8em 1em; border-radius: 8px; max-height: none; line-height: 1.35; }
+
+/* ---------- widgets ---------- */
+.widget { background: #fafafa; border: 1px solid var(--line); border-radius: 10px; padding: .55em .8em; font-size: .62em; margin-top: .3em; }
+.widget .ctrl { display: flex; flex-wrap: wrap; gap: .5em .9em; align-items: center; margin-bottom: .5em; }
+.widget label { color: var(--muted); display: inline-flex; gap: .3em; align-items: center; }
+.widget input[type=number] { width: 4.2em; }
+.widget input, .widget select { font: inherit; padding: .1em .3em; border: 1px solid var(--line); border-radius: 5px; background: white; color: var(--ink); }
+.widget input[type=range] { padding: 0; width: 15em; vertical-align: middle; }
+.widget button { font: inherit; font-weight: 600; background: var(--ink); color: white; border: 0; border-radius: 6px; padding: .3em .9em; cursor: pointer; box-shadow: none; }
+.widget button:hover { background: #374151; }
+.widget button.sec { background: white; color: var(--ink); border: 1px solid var(--ink); }
+.widget button:disabled { opacity: .5; cursor: progress; }
+.widget .status { color: var(--muted); min-height: 1.3em; }
+.widget .status.err { color: var(--bad); }
+.widget .row { display: flex; gap: .3em; align-items: center; flex-wrap: wrap; margin: .15em 0; }
+.widget .row .lab { width: 9em; color: var(--muted); font-size: .9em; line-height: 1.15; }
+.widget .strip { display: flex; gap: 4px; }
+.widget .cell { text-align: center; font-size: .78em; color: var(--muted); }
+.widget .cell canvas { display: block; margin: 0 auto 1px; }
+canvas.img { image-rendering: pixelated; border: 1px solid var(--line); background: #000; }
+canvas.plot { background: white; border: 1px solid var(--line); border-radius: 8px; display: block; max-width: 100%; }
+.widget .arrow { font-size: 1.6em; color: var(--muted); align-self: center; }
+.widget .grp { display: inline-flex; flex-direction: column; gap: 3px; margin-right: 12px; align-items: center; }
+.widget .grp .strip canvas { display: block; }
+.widget .hint { color: var(--muted); font-size: .85em; }
+
+/* inline SVG diagrams */
+svg.diag { width: 100%; height: auto; }
+svg.diag text { font-family: var(--r-main-font); font-size: 15px; fill: var(--ink); }
+svg.diag .b { fill: #e5edff; stroke: var(--noise); stroke-width: 2; }
+svg.diag .o { fill: #fdebd6; stroke: var(--data); stroke-width: 2; }
+svg.diag .g { fill: #eceff3; stroke: #6b7280; stroke-width: 2; }
+svg.diag .ln { stroke: var(--ink); stroke-width: 2; fill: none; marker-end: url(#ah); }
+svg.diag .ln.sk { stroke: var(--ok); stroke-dasharray: 7 5; }
+svg.diag text.mut { fill: var(--muted); font-size: 13px; }
+
+canvas.space { width: 100%; background: white; border: 1px solid var(--line); border-radius: 10px; display: block; }
+.footer-ref { position: absolute; bottom: -.9em; font-size: .45em; color: var(--muted); }
+
+.cols > * { min-width: 0; }
+/* "optional" tag on skippable slides */
+.opt { display: inline-block; font-size: .42em; font-weight: 600; vertical-align: middle; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: .1em .7em; letter-spacing: .02em; }
+td .opt, p .opt { font-size: .85em; padding: 0 .5em; }
+.widget table.t { font-size: 1em; margin-top: .3em; }
+.widget table.t td { vertical-align: middle; }
+.widget { overflow: hidden; }
+.widget .strip { flex-wrap: wrap; }
+.reveal .slides section.title-slide { padding-top: 140px; }
+
+/* 2D navigation: main path (→) and optional stacks (↓) */
+.nav-tag { position: absolute; top: 6px; right: 0; font-size: 15px; font-weight: 600; border-radius: 999px; padding: 2px 12px; letter-spacing: .02em; }
+.nav-tag.down { color: var(--noise); border: 1.5px solid var(--noise); background: #eef3fd; }
+.nav-tag.opt-slide { color: var(--muted); border: 1px solid var(--line); background: var(--panel); }
+.reveal .slides > section.stack > section + section h2 { color: #4b5563; }
+
+/* ---------- readability ---------- */
+/* tables: the reveal theme removes the bottom border of the last row; close the box */
+.reveal table.t tbody tr:last-child th, .reveal table.t tbody tr:last-child td { border-bottom: 1px solid var(--line); }
+/* no line break inside an inline formula */
+.reveal p .katex, .reveal li .katex, .reveal td .katex { white-space: nowrap; }
+/* NOT "text-wrap: pretty" on paragraphs: it freezes Chromium 148 on some slides ("Error code: 11").
+   Balanced titles only, on screen (class set by deck.js, not in PDF printing). */
+.wrap-pretty .reveal h2 { text-wrap: balance; }
+/* a bit more air in lists and boxes */
+.reveal li { margin: .32em 0; }
+.reveal .small li, .reveal li.small { line-height: 1.4; }
+.box { padding: .6em .9em; }
+.box p { margin: .3em 0; }
+.cols { gap: 1.4em; }
+section.airy p, section.airy li { line-height: var(--lh); }
+section.airy li { margin: .42em 0; }
+/* long titles must not run under the "↓ details" / "optional" tag */
+.reveal .slides section:has(> .nav-tag) > h2 { padding-right: 150px; }

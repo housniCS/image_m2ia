@@ -1,0 +1,5 @@
+# Course: diffusion generative models — Python dependencies
+# (the server uses only the standard library on top of these)
+torch>=2.0
+torchvision>=0.15
+numpy>=1.23

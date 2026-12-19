@@ -1,0 +1,1161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Diffusion Generative Models — α-(de)Blending</title>
+  <link rel="stylesheet" href="vendor/reveal/dist/reset.css">
+  <link rel="stylesheet" href="vendor/reveal/dist/reveal.css">
+  <link rel="stylesheet" href="vendor/reveal/dist/theme/white.css">
+  <link rel="stylesheet" href="deck.css">
+</head>
+<body>
+<!-- arrowhead shared by the SVG diagrams -->
+<svg width="0" height="0" style="position:absolute"><defs>
+  <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1f2937"/></marker>
+</defs></svg>
+
+<div class="reveal"><div class="slides">
+
+<section class="title-slide">
+  <h1 style="font-size:1.9em">Diffusion Generative Models</h1>
+  <h3 style="text-align:center">from the auto-encoder to <em>α-(de)blending</em></h3>
+  <p class="small muted">Master's course · running example: MNIST<br>
+  Reference model: <em>Iterative α-(de)Blending: a Minimalist Deterministic Diffusion Model</em><br>Heitz, Belcour, Chambon — SIGGRAPH 2023</p>
+</section>
+
+<!-- ====================================================================== 1. GOAL -->
+<section>
+  <h2>1 · Generating = sampling a distribution</h2>
+  <div class="cols">
+    <div>
+      <ul>
+        <li>We have <b>examples</b> $x_i \sim p_{\text{data}}$ (images), never the density itself.</li>
+        <li>Goal: a procedure that produces <b>new</b> $x \sim p_{\text{data}}$.</li>
+        <li>Huge dimension: MNIST $d=784$, a $512^2\!\times\!3$ photo: $d \approx 7.9\cdot 10^5$.</li>
+        <li>Realistic images live on a <b>very thin manifold</b> of this space: almost any random draw of pixels is noise.</li>
+        <li>Often <b>conditional</b>: $x \sim p(x \mid c)$, with $c$ a prompt, a class, a degraded image…</li>
+      </ul>
+    </div>
+    <div class="box">
+      <p><b>General recipe</b></p>
+      <p>1. a <span class="n">simple</span> distribution we know how to sample (Gaussian);</p>
+      <p>2. a <b>learned</b> transformation that maps it onto the <span class="d">complex</span> data distribution.</p>
+      <p class="small muted">VAE, GAN, normalizing flows, diffusion: different ways of learning this transformation (autoregressive models chain simple conditionals instead).</p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>A “pseudo-space” of images</h2>
+  <canvas class="space" width="1160" height="400" data-modes="data,data+noise,data+noise+prompt"></canvas>
+  <span class="fragment"></span><span class="fragment"></span>
+  <p class="small">Schematic 2D projection of pixel space. <span class="d">Right</span>: natural images. <span class="n">Left</span>: Gaussian noise — the only thing we know how to draw at random.</p>
+</section>
+
+<section>
+  <h2>Running example: MNIST, and a notation convention</h2>
+  <div class="cols">
+    <div>
+      <img src="img/mnist_examples.png" alt="MNIST examples" style="width:100%;max-width:560px;image-rendering:pixelated;margin:0;border-radius:6px">
+      <p class="small">60 000 handwritten digits, 28×28 grey levels, normalised to $[-1,1]$ and padded to 32×32.</p>
+    </div>
+    <div class="box warn">
+      <p><b>Mind the notation</b> (that of the α-(de)blending paper):</p>
+      <p>$x_0 \sim p_0 = \mathcal N(0,I)$: the <span class="n">noise</span> ($\alpha=0$)</p>
+      <p>$x_1 \sim p_1$: the <span class="d">data</span> ($\alpha=1$)</p>
+      <p class="small muted">This is the opposite of DDPM, where $x_0$ is the image and $x_T$ the noise. A notation dictionary is given in part 7.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ====================================================================== 2. AUTO-ENCODERS -->
+<section>
+  <h2>2 · Auto-encoder: compress to reconstruct</h2>
+  <svg class="diag" viewBox="0 0 900 200">
+    <rect class="o" x="20" y="60" width="90" height="90" rx="6"/><text x="65" y="105" text-anchor="middle" dominant-baseline="central">image x</text>
+    <polygon class="b" points="140,30 330,80 330,130 140,180"/><text x="212" y="105" text-anchor="middle" dominant-baseline="central">Encoder E</text>
+    <rect class="g" x="355" y="80" width="70" height="50" rx="6"/><text x="390" y="105" text-anchor="middle" dominant-baseline="central">z ∈ ℝ¹⁶</text>
+    <polygon class="b" points="450,80 640,30 640,180 450,130"/><text x="568" y="105" text-anchor="middle" dominant-baseline="central">Decoder D</text>
+    <rect class="o" x="670" y="60" width="115" height="90" rx="6"/><text x="727.5" y="105" text-anchor="middle" dominant-baseline="central">x̂ = D(E(x))</text>
+    <path class="ln" d="M112,105 L138,105"/><path class="ln" d="M332,105 L353,105"/><path class="ln" d="M427,105 L448,105"/><path class="ln" d="M642,105 L668,105"/>
+    <text x="800" y="100">loss:</text><text x="800" y="124">‖x − x̂‖²</text>
+  </svg>
+  <div class="cols">
+    <ul>
+      <li>The bottleneck $z$ (16 numbers for 1024 pixels) forces the model to keep only what matters.</li>
+      <li>Unsupervised training: $\displaystyle\min_{E,D}\ \mathbb E_{x\sim p_{\text{data}}}\|D(E(x))-x\|^2$</li>
+    </ul>
+    <ul>
+      <li>Our architecture: 3 convolutions (stride 2) → linear layer → 16 → linear layer → 3 transposed convolutions.</li>
+      <li>In the pseudo-space: $E$ maps an image to its <b>coordinates</b> on the manifold, $D$ maps back.</li>
+    </ul>
+  </div>
+</section>
+
+<section>
+  <h2>Denoising auto-encoder: restoring images</h2>
+  <p>Same architecture, but we <b>corrupt the input</b> and reconstruct the <b>clean</b> image:
+  $\ \min\ \mathbb E\,\|D(E(x+\sigma\varepsilon))-x\|^2$, with $\varepsilon\sim\mathcal N(0,I)$.</p>
+  <div class="w-ae" data-models="dae,ae" data-model="dae"></div>
+  <p class="small">Takeaway: a denoiser <b>pulls a noisy image back towards the image manifold</b>. But it does so at <em>a single</em> noise level, and it does not generate anything from scratch.</p>
+</section>
+
+<section>
+  <h2>An auto-encoder is not (yet) a generator</h2>
+  <div class="cols c-wide-left">
+    <div class="w-gen" data-models="ae,vae" data-model="ae" data-n="8" data-seed="2" data-noctrl="1" data-size="64"></div>
+    <div>
+      <ul>
+        <li>To generate: draw $z$, then decode $D(z)$.</li>
+        <li>But which distribution for $z$? Nothing in the AE loss organises the latent space: codes of training images form an irregular cloud, with <b>holes</b>.</li>
+        <li>Here “ae” draws $z$ from a Gaussian <em>fitted</em> to the training codes: many draws land in holes → strange digits.</li>
+        <li>We need to <b>impose</b> the distribution of $z$ during training → the VAE.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section>
+  <section>
+    <h2>Variational auto-encoder (VAE)</h2>
+    <div class="cols">
+      <div>
+        <ul class="small">
+          <li>Idea: <b>force</b> the codes of the training images to fill $\mathcal N(0,I)$, so that a random $z\sim\mathcal N(0,I)$ lands on a meaningful code.</li>
+          <li>The encoder gives, for each image, a <b>small cloud</b> of codes (a mean $\mu(x)$ and a spread $s(x)$) instead of one point; we decode a random point of it: $z=\mu(x)+s(x)\,\varepsilon$.</li>
+          <li>Loss = <b>reconstruction</b> $\|x-D(z)\|^2$ + a term pulling each cloud towards $\mathcal N(0,I)$ (a KL divergence).</li>
+          <li>Result: no holes, we can sample $z\sim\mathcal N(0,I)$ and decode. Price: <b>blurry</b> images (the ℓ² loss averages the possible images).</li>
+        </ul>
+      </div>
+      <div>
+        <div class="w-interp" data-a="3" data-b="2" data-steps="9" data-size="40"></div>
+        <p class="tiny">A diffusion model is a hierarchical VAE with a <b>fixed</b> encoder (the noising) and $T$ latent levels: DDPM's loss is derived from an ELBO (Ho et al., 2020).</p>
+      </div>
+    </div>
+  </section>
+  <section>
+    <h2>VAE: the ELBO and the reparameterisation trick</h2>
+    <div style="max-width:1100px">
+      <div>
+        <ul class="small">
+          <li>A <b>probabilistic</b> model: $z\sim p(z)=\mathcal N(0,I)$, then $x\sim p_\theta(x\mid z)=\mathcal N(D(z),\sigma^2I)$. The likelihood $p_\theta(x)=\int p_\theta(x|z)p(z)\,dz$ is intractable.</li>
+          <li>The encoder gives an approximate posterior $q_\phi(z\mid x)=\mathcal N\big(\mu(x),\mathrm{diag}\,s^2(x)\big)$, and we maximise the <b>ELBO</b> (evidence lower bound):
+            $$\log p_\theta(x)\ \ge\ \underbrace{\mathbb E_{q_\phi(z|x)}\big[\log p_\theta(x|z)\big]}_{\text{reconstruction }\propto-\|x-D(z)\|^2}-\underbrace{\mathrm{KL}\big(q_\phi(z|x)\,\|\,\mathcal N(0,I)\big)}_{\text{closed form for Gaussians}}$$</li>
+          <li><b>Reparameterisation trick</b>: $z=\mu(x)+s(x)\odot\varepsilon$, $\varepsilon\sim\mathcal N(0,I)$ — the randomness is moved out of the network, so gradients flow through $\mu$ and $s$.</li>
+          <li>The KL term packs the codes against $\mathcal N(0,I)$: no holes, we can sample $z\sim\mathcal N(0,I)$. Price: <b>blurry</b> images (Gaussian likelihood = ℓ², averaging).</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+</section>
+
+<!-- ====================================================================== 3. GAN -->
+<section>
+  <section>
+    <h2>3 · GAN: a two-player game</h2>
+    <svg class="diag" viewBox="0 0 900 190">
+      <rect class="b" x="10" y="65" width="90" height="60" rx="6"/><text x="55" y="95" text-anchor="middle" dominant-baseline="central">z ~ N(0,I)</text>
+      <polygon class="b" points="130,50 250,70 250,120 130,140"/><text x="180" y="95" text-anchor="middle" dominant-baseline="central">G</text>
+      <rect class="g" x="280" y="60" width="90" height="70" rx="6"/><text x="325" y="95" text-anchor="middle" dominant-baseline="central">image G(z)</text>
+      <rect class="o" x="280" y="140" width="90" height="40" rx="6"/><text x="325" y="160" text-anchor="middle" dominant-baseline="central">real x</text>
+      <rect class="g" x="440" y="70" width="110" height="60" rx="6"/><text x="495" y="100" text-anchor="middle" dominant-baseline="central">D (network)</text>
+      <rect class="o" x="620" y="70" width="130" height="60" rx="6"/><text x="685" y="100" text-anchor="middle" dominant-baseline="central">real / fake?</text>
+      <path class="ln" d="M102,95 L128,95"/><path class="ln" d="M252,95 L278,95"/><path class="ln" d="M372,95 L438,95"/><path class="ln" d="M372,160 L420,120 L438,112"/><path class="ln" d="M552,100 L618,100"/>
+    </svg>
+    $$\min_G\max_D\ \mathbb E_{x\sim p_{\text{data}}}\!\big[\log D(x)\big]+\mathbb E_{z}\!\big[\log\big(1-D(G(z))\big)\big]$$
+    <div class="cols">
+      <div>
+        <ul class="small"><li>$G$: noise → image, <b>in a single pass</b>.</li><li>$D$: learns to tell real from fake; $G$ learns to fool it.</li><li>Training: alternate one step on $D$, one step on $G$ (in practice $G$ maximises $\log D(G(z))$: “non-saturating” loss, stronger gradients early on).</li></ul>
+      </div>
+      <div class="w-gen" data-models="gan" data-model="gan" data-n="10" data-seed="4" data-noctrl="1" data-size="56"></div>
+    </div>
+  </section>
+  <section>
+    <h2>Two other families: normalizing flows and autoregressive models</h2>
+    <div class="cols">
+      <div class="box">
+        <p><b>Normalizing flows</b> (RealNVP, Glow)</p>
+        <ul class="small">
+          <li>An <b>invertible</b> network $x=f_\theta(z)$, $z\sim\mathcal N(0,I)$, with a cheap Jacobian determinant.</li>
+          <li><b>Exact likelihood</b> by change of variables: $\log p(x)=\log p_z\big(f^{-1}(x)\big)+\log\big|\det \partial f^{-1}/\partial x\big|$ → trained by maximum likelihood.</li>
+          <li>Constraint: invertibility, same dimension in and out → restricted architectures, lower quality.</li>
+          <li>Deterministic diffusion is a <b>continuous</b> flow: the ODE is invertible by construction (part 6–7).</li>
+        </ul>
+      </div>
+      <div class="box data">
+        <p><b>Autoregressive models</b> (PixelCNN, image GPT, VQ-tokens + Transformer)</p>
+        <ul class="small">
+          <li>Chain rule: $p(x)=\prod_i p(x_i\mid x_{&lt;i})$ — one pixel (or token) at a time, like a language model.</li>
+          <li>Exact likelihood, very stable training (classification), excellent mode coverage.</li>
+          <li>Sampling = $d$ sequential network evaluations; the pixel order is arbitrary.</li>
+          <li>Today: images tokenised by a VQ auto-encoder, then a Transformer (Parti, multimodal LLMs).</li>
+        </ul>
+      </div>
+    </div>
+    <table class="t" style="margin-top:.4em">
+      <tr><th></th><th>VAE</th><th>GAN</th><th>Norm. flow</th><th>Autoregressive</th><th>Diffusion / flow matching</th></tr>
+      <tr><td>Training</td><td>ELBO, stable</td><td>min-max, fragile</td><td>exact likelihood</td><td>exact likelihood</td><td>regression (MSE), stable</td></tr>
+      <tr><td>Sampling</td><td>1 pass</td><td>1 pass</td><td>1 pass</td><td>$d$ sequential steps</td><td>$T$ steps (≈ 10–100)</td></tr>
+      <tr><td>Quality / coverage</td><td>blurry / good</td><td>sharp / mode collapse</td><td>medium / good</td><td>good / good</td><td>sharp / good</td></tr>
+    </table>
+  </section>
+</section>
+
+<section>
+  <h2>Why diffusion took over</h2>
+  <div class="cols">
+    <div class="box warn">
+      <p><b>Limitations of GANs</b></p>
+      <ul class="small">
+        <li><b>Unstable training</b>: min-max game, the loss does not measure quality, fragile hyper-parameters.</li>
+        <li><b>Mode collapse</b>: $G$ covers only part of $p_{\text{data}}$.</li>
+        <li>No likelihood, hard to evaluate; conditioning is tricky.</li>
+      </ul>
+    </div>
+    <div class="box ok">
+      <p><b>What diffusion brings</b></p>
+      <ul class="small">
+        <li>A plain <b>regression</b> (MSE): stable, a single loss that goes down.</li>
+        <li>Good <b>mode coverage</b> (we learn the whole distribution).</li>
+        <li>Natural conditioning (text, image…), scales well.</li>
+        <li>The price: <b>many network evaluations</b> at inference.</li>
+      </ul>
+    </div>
+  </div>
+  <p class="small muted">Dhariwal &amp; Nichol (2021): <em>Diffusion Models Beat GANs on Image Synthesis</em>.</p>
+</section>
+
+<!-- ====================================================================== 4. CONCEPT -->
+<section>
+  <h2>4 · The concept: a bridge between noise and images</h2>
+  <p><b>Mix</b> an image and noise, as in <em>α-blending</em> (Porter &amp; Duff, 1984):</p>
+  $$x_\alpha=(1-\alpha)\,x_0+\alpha\,x_1,\qquad x_0\sim\mathcal N(0,I),\ x_1\sim p_{\text{data}}$$
+  <div class="cols">
+    <div>
+      <ul>
+        <li>$\alpha=0$: pure noise; $\alpha=1$: pure image.</li>
+        <li><b>Forward</b> (add noise): $\alpha$ decreases. Easy: no AI involved.</li>
+        <li><b>Backward</b> (denoise): $\alpha$ increases. This is what we learn.</li>
+      </ul>
+    </div>
+    <div class="box">
+      <p><b>Idea</b></p>
+      <p>A perfect denoiser <em>at every noise level</em>, applied in cascade, turns noise into an image.</p>
+      <p class="small muted">Unlike the denoising AE, we do not try to restore in one go but move forward in small steps.</p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>Forward and backward in the pseudo-space</h2>
+  <canvas class="space" width="1160" height="400" data-modes="data+noise,data+noise+path"></canvas>
+  <span class="fragment"></span>
+  <p class="small">One point = one image. Each noise step <span class="n">moves the image to the left</span>; learning to <span class="ok">go back to the right</span> gives a generator.</p>
+</section>
+
+<section id="step">
+  <h2>One step: add noise, then denoise</h2>
+  <div class="w-step" data-models="iadb_d,iadb_b,iadb_c" data-model="iadb_d"></div>
+  <p class="small">One step of the algorithm on a real image. Vary $\alpha$: for small $\alpha$, $\bar x_1$ is blurry (the network does not know which digit it is yet); for large $\alpha$, it guesses it.</p>
+</section>
+
+<section id="film">
+  <h2>The full process, step by step</h2>
+  <div class="w-film" data-models="iadb_d,iadb_b,iadb_c,iadb_d_reflow" data-model="iadb_d"></div>
+  <p class="small">Denoising starts from pure noise and ends on <em>a</em> plausible digit — not necessarily the original image. With “start α” &gt; 0, we start from a partially noisy image: we “retouch” it.</p>
+</section>
+
+<section id="gen">
+  <h2>Generation: from noise to image</h2>
+  <div class="w-gen" data-models="iadb_d,iadb_b,iadb_c,iadb_a,iadb_d_notime,iadb_d_reflow,latent_iadb" data-model="iadb_d" data-n="8" data-T="32" data-size="62"></div>
+  <p class="small">Row 1 = current state $x_\alpha$; row 2 = $\bar x_1$, the image the network “imagines” at this step.</p>
+</section>
+
+<!-- ====================================================================== 5. THE DENOISER NETWORK -->
+<section id="net-task">
+  <h2>5 · The denoiser network: what must it do?</h2>
+  <svg class="diag" viewBox="0 0 1000 150">
+    <rect class="o" x="10" y="30" width="150" height="56" rx="6"/><text x="85" y="47" text-anchor="middle" dominant-baseline="central">noisy image x_α</text><text x="85" y="69" text-anchor="middle" dominant-baseline="central">32 × 32 pixels</text>
+    <rect class="g" x="10" y="100" width="150" height="40" rx="6"/><text x="85" y="120" text-anchor="middle" dominant-baseline="central">noise level α</text>
+    <rect class="b" x="260" y="40" width="300" height="80" rx="10"/><text x="410" y="69" text-anchor="middle" dominant-baseline="central" font-weight="700">D_θ : a network</text><text x="410" y="91" text-anchor="middle" dominant-baseline="central">≈ 1 million learned numbers θ</text>
+    <rect class="o" x="660" y="40" width="320" height="80" rx="6"/><text x="820" y="69" text-anchor="middle" dominant-baseline="central">one value per pixel: 32 × 32</text><text x="820" y="91" text-anchor="middle" dominant-baseline="central">the direction x̄1 − x̄0 (“where to go”)</text>
+    <path class="ln" d="M162,58 L258,70"/><path class="ln" d="M162,120 L258,100"/><path class="ln" d="M562,80 L658,80"/>
+  </svg>
+  <div class="cols">
+    <div>
+      <ul class="small">
+        <li><b>Image in, image out</b>, same size: a <em>regression</em> for each pixel (not a classification, not a generator by itself).</li>
+        <li>It must use <b>local detail</b> (is this stroke straight?) <em>and</em> <b>global context</b> (is this a 7 or a 1?).</li>
+        <li>The same network for <b>every</b> α: from pure noise to almost clean.</li>
+      </ul>
+    </div>
+    <div class="box warn">
+      <p><b>Why not a plain fully-connected network?</b></p>
+      <ul class="small">
+        <li>1024 inputs × 1024 outputs = <b>1 M weights for a single layer</b>, and it ignores which pixels are neighbours.</li>
+        <li>A digit shifted by 1 pixel is a completely new input: everything must be learned at every position.</li>
+      </ul>
+      <p class="small">Images have two properties to exploit: <b>locality</b> (neighbours are related) and <b>translation</b> (a stroke is a stroke anywhere) → <b>convolutions</b>.</p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <section id="conv">
+    <h2>Convolution: one small filter, slid everywhere</h2>
+    <div class="cols c-wide-left">
+      <div class="w-conv"></div>
+      <div>
+        <ul class="small">
+          <li>A 3×3 filter = <b>9 weights</b>. At each position: weighted sum of the pixel and its 8 neighbours → one output pixel.</li>
+          <li>The <b>same</b> 9 weights everywhere: a pattern found at the top-left is found at the bottom-right too.</li>
+          <li>The output is a <b>feature map</b>: “where is there a vertical edge?”, “where is it bright?”…</li>
+          <li>A layer = <b>many filters</b> (32 in our first layer) → 32 feature maps (“channels”). The next layer combines them.</li>
+          <li>The weights are <b>not designed</b>: they are learned by gradient descent, like any other parameter.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+  <section>
+    <h2>A convolution layer in detail</h2>
+    <div class="cols">
+      <div>
+        <p class="small">Input with $C_{in}$ channels, output with $C_{out}$ channels, 3×3 kernel:</p>
+        $$y_{c}[i,j]=b_c+\sum_{c'=1}^{C_{in}}\sum_{u,v=-1}^{1} w_{c,c'}[u,v]\;x_{c'}[i+u,\,j+v]$$
+        <ul class="small">
+          <li><b>Parameters</b>: $C_{in}\times C_{out}\times 9+C_{out}$ — independent of the image size. 64 → 64 channels: 37 k weights (vs 1 M for one dense layer on a 32×32 image with a single channel).</li>
+          <li><b>Padding</b> 1: the output keeps the size of the input (zeros outside).</li>
+          <li><b>Stride 2</b>: the filter jumps 2 pixels → output half the size (downsampling).</li>
+          <li><b>Transposed convolution</b> (stride 2): the reverse, doubles the size (upsampling).</li>
+          <li><b>1×1 convolution</b>: mixes channels at each pixel, no spatial extent (used to match channel counts).</li>
+        </ul>
+      </div>
+      <div class="box">
+        <p><b>Equivariance</b></p>
+        <p class="small">Shift the input → the feature maps shift the same way. The network does not have to learn the same thing at every position: this is what makes CNNs data-efficient on images.</p>
+        <p class="small muted">Strictly true without stride / padding effects; approximately true in practice.</p>
+      </div>
+    </div>
+  </section>
+</section>
+
+<section>
+  <section id="act">
+    <h2>Why a non-linear activation between layers?</h2>
+    <div class="cols c-wide-left">
+      <div class="w-act"></div>
+      <div>
+        <ul class="small">
+          <li>A convolution is <b>linear</b>. Linear ∘ linear = linear: 50 stacked layers are no more expressive than one.</li>
+          <li>An activation $\phi$ after each layer breaks this: the network can bend, cut, combine.</li>
+          <li><b>Sigmoid, tanh</b>: saturate — flat for large $|x|$ → gradient ≈ 0, slow training (“vanishing gradients”).</li>
+          <li><b>ReLU</b> $\max(0,x)$: cheap, no saturation for $x&gt;0$; but a unit stuck at $x&lt;0$ gets no gradient, and the result is piecewise linear (kinks).</li>
+          <li><b>SiLU</b> $x\,\sigma(x)$ (our choice, standard in diffusion U-Nets): ≈ ReLU for large $|x|$, smooth, lets small negative values through.</li>
+        </ul>
+        <div class="box data small"><p><b>No activation on the output</b>: the target $x_1-x_0$ can be any real value (≈ −3…3); a tanh would cap it.</p></div>
+      </div>
+    </div>
+  </section>
+  <section>
+    <h2>Activations and gradients</h2>
+    <div class="cols">
+      <div>
+        <table class="t" style="font-size:.78em">
+          <tr><th>$\phi(x)$</th><th>$\phi'(x)$</th><th>remark</th></tr>
+          <tr><td>sigmoid $\sigma(x)=\frac{1}{1+e^{-x}}$</td><td>$\sigma(1-\sigma)\le\frac14$</td><td>vanishes for $|x|\gg1$</td></tr>
+          <tr><td>$\tanh x$</td><td>$1-\tanh^2 x\le1$</td><td>vanishes for $|x|\gg1$</td></tr>
+          <tr><td>ReLU $\max(0,x)$</td><td>$0$ or $1$</td><td>“dead” units at $0$</td></tr>
+          <tr><td>SiLU $x\,\sigma(x)$</td><td>$\sigma(x)\big(1+x(1-\sigma(x))\big)$</td><td>smooth, min ≈ −0.28</td></tr>
+          <tr><td>GELU $x\,\Phi(x)$</td><td>—</td><td>≈ SiLU, in Transformers</td></tr>
+        </table>
+      </div>
+      <div>
+        <ul class="small">
+          <li><b>Backpropagation multiplies</b> the derivatives of the layers: with sigmoids, $\big(\tfrac14\big)^{10}\approx10^{-6}$ after 10 layers.</li>
+          <li>This is also why we add <b>normalisation</b> (activations kept near 0, where $\phi'$ is large) and <b>residual connections</b> (a path with derivative 1) — next slides.</li>
+          <li>Smoothness: the sampler <em>integrates</em> $D_\theta$ as an ODE; a smooth network gives a smooth velocity field.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+</section>
+
+<section>
+  <section id="rf">
+    <h2>Seeing the whole digit: the receptive field</h2>
+    <div class="cols c-wide-left">
+      <div class="w-rf"></div>
+      <div>
+        <ul class="small">
+          <li>An output pixel depends only on a square of the input: its <b>receptive field</b>.</li>
+          <li>Each 3×3 conv adds 2 pixels → 16 layers to see a 32-pixel image.</li>
+          <li><b>Downsampling</b> (stride 2): after it, each conv counts <b>double</b>. Context becomes cheap.</li>
+          <li>When the resolution is halved, we <b>double the channels</b> (32 → 64 → 128): fewer positions, more “kinds of things” described at each.</li>
+          <li>Near $\alpha=0$ the hard question is <em>global</em> (which digit? where?) → it needs a receptive field covering the whole image.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+  <section>
+    <h2>Receptive field of our U-Net</h2>
+    <p class="small">Rule: a conv of size $k$ adds $(k-1)\times$ <em>jump</em>; a stride-2 layer doubles the jump (distance, in input pixels, between two neighbouring units).</p>
+    <table class="t">
+      <tr><th>layer</th><th>inc</th><th>d1 (2 convs)</th><th>down1</th><th>d2 (2 convs)</th><th>down2</th><th>m1, m2 (4 convs)</th></tr>
+      <tr><td>resolution</td><td>32</td><td>32</td><td>16</td><td>16</td><td>8</td><td>8</td></tr>
+      <tr><td>jump</td><td>1</td><td>1</td><td>2</td><td>2</td><td>4</td><td>4</td></tr>
+      <tr><td>receptive field</td><td>3</td><td>7</td><td>9</td><td>17</td><td>21</td><td><b>53</b></td></tr>
+    </table>
+    <ul class="small">
+      <li>Cost of a conv ∝ (pixels) × $C_{in}$ × $C_{out}$: at 8×8 with 128 channels, a layer costs the same as at 32×32 with 32 channels.</li>
+      <li>Bigger models add <b>self-attention</b> at low resolution: every position sees every other in one layer (global receptive field).</li>
+    </ul>
+  </section>
+</section>
+
+<section id="unet">
+  <h2>The U-Net: context and detail</h2>
+  <svg class="diag" viewBox="0 0 1000 300">
+    <rect class="o" x="10" y="30" width="80" height="50" rx="6"/><text x="50" y="55" text-anchor="middle" dominant-baseline="central">x_α (1 ch)</text>
+    <rect class="b" x="120" y="30" width="150" height="50" rx="6"/><text x="195" y="44" text-anchor="middle" dominant-baseline="central">ResBlock · 32 ch</text><text x="195" y="66" text-anchor="middle" dominant-baseline="central">32 × 32</text>
+    <rect class="b" x="200" y="125" width="150" height="50" rx="6"/><text x="275" y="139" text-anchor="middle" dominant-baseline="central">ResBlock · 64 ch</text><text x="275" y="161" text-anchor="middle" dominant-baseline="central">16 × 16</text>
+    <rect class="g" x="360" y="220" width="250" height="50" rx="6"/><text x="485" y="234" text-anchor="middle" dominant-baseline="central">2 × ResBlock · 128 ch</text><text x="485" y="256" text-anchor="middle" dominant-baseline="central">8 × 8 (bottleneck)</text>
+    <rect class="b" x="620" y="125" width="150" height="50" rx="6"/><text x="695" y="139" text-anchor="middle" dominant-baseline="central">ResBlock · 64 ch</text><text x="695" y="161" text-anchor="middle" dominant-baseline="central">16 × 16</text>
+    <rect class="b" x="700" y="30" width="150" height="50" rx="6"/><text x="775" y="44" text-anchor="middle" dominant-baseline="central">ResBlock · 32 ch</text><text x="775" y="66" text-anchor="middle" dominant-baseline="central">32 × 32</text>
+    <rect class="o" x="880" y="30" width="110" height="50" rx="6"/><text x="935" y="55" text-anchor="middle" dominant-baseline="central">D_θ(x_α, α)</text>
+    <path class="ln" d="M92,55 L118,55"/><path class="ln" d="M852,55 L878,55"/>
+    <path class="ln" d="M195,82 L255,123"/><path class="ln" d="M275,177 L395,218"/>
+    <path class="ln" d="M575,218 L690,177"/><path class="ln" d="M700,123 L770,82"/>
+    <path class="ln sk" d="M272,48 L698,48"/><path class="ln sk" d="M352,140 L618,140"/>
+    <text x="410" y="40" class="mut">skip connection (concat)</text><text x="410" y="132" class="mut">skip connection (concat)</text>
+    <text x="150" y="112" class="mut">stride-2 conv ↓</text><text x="240" y="208" class="mut">stride-2 conv ↓</text>
+    <text x="640" y="208" class="mut">↑ transposed conv</text><text x="745" y="112" class="mut">↑ transposed conv</text>
+    <text x="10" y="295" class="mut">α → sinusoidal embedding → MLP → vector t, added inside <tspan font-weight="700">every</tspan> ResBlock</text>
+  </svg>
+  <div class="cols">
+    <ul class="small">
+      <li><b>Encoder</b> (left, going down): resolution ↓, channels ↑ — builds <em>context</em>: “what is in the image?”.</li>
+      <li><b>Decoder</b> (right, going up): back to 32×32 — decides <em>where</em>, pixel by pixel.</li>
+    </ul>
+    <ul class="small">
+      <li><b>Skip connections</b>: the encoder maps at each resolution are <em>concatenated</em> to the decoder's — the fine details do not have to squeeze through the 8×8 bottleneck.</li>
+      <li>Ronneberger et al. (2015), for biomedical segmentation; adopted by DDPM (2020) and Stable Diffusion.</li>
+    </ul>
+  </div>
+</section>
+
+<section>
+  <h2>Why a U-Net is a good denoiser</h2>
+  <div class="cols">
+    <div>
+      <ul class="small">
+        <li>To denoise a pixel, one needs <b>both</b> local detail <em>and</em> global context: the two paths of the U.</li>
+        <li>The bottleneck sees the whole image (receptive field 53 px &gt; 32).</li>
+        <li>The skips give the decoder the high-resolution information directly.</li>
+        <li>Fully convolutional: works for any image size (multiple of 4 here).</li>
+      </ul>
+      <div class="box warn small">
+        <p><b>U-Net $\neq$ auto-encoder.</b> No bottleneck is enforced (the skips bypass it), and the U-Net is not a generator: it is a <b>regression</b> network. Generation comes from <em>iterating</em> it.</p>
+      </div>
+    </div>
+    <div class="box">
+      <p><b>Link with α</b></p>
+      <ul class="small">
+        <li>$\alpha$ small (mostly noise): the hard part is the <b>global</b> decision (which digit, where) → coarse levels.</li>
+        <li>$\alpha$ large (almost clean): only <b>fine</b> corrections → high-resolution path and skips.</li>
+        <li>One network handles all α — hence it must <b>know α</b> (end of this part).</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="feat">
+  <h2>Inside our trained U-Net: what each level sees</h2>
+  <div class="cols c-wide-left">
+    <div class="w-feat" data-model="iadb_d" data-k="6"></div>
+    <ul class="small">
+      <li><b>1st-layer filters</b>: small edge and blob detectors — learned, not designed.</li>
+      <li><b>Encoder 32×32</b>: still images (strokes, edges… and noise).</li>
+      <li><b>Bottleneck 8×8</b>: coarse blobs — “roughly what, roughly where”.</li>
+      <li><b>Decoder</b>: clean strokes come back, helped by the skips.</li>
+      <li>At low α: the high-resolution maps are mostly noise and the prediction becomes a blurry, “average” digit — only the coarse levels carry the decision.</li>
+    </ul>
+  </div>
+</section>
+
+<section>
+  <section id="resblock">
+    <h2>Inside a block: residual connection and normalisation</h2>
+    <svg class="diag" viewBox="0 0 1000 170">
+      <rect class="o" x="10" y="60" width="60" height="44" rx="6"/><text x="40" y="82" text-anchor="middle" dominant-baseline="central">h</text>
+      <rect class="g" x="110" y="60" width="110" height="44" rx="6"/><text x="165" y="82" text-anchor="middle" dominant-baseline="central">GroupNorm</text>
+      <rect class="g" x="240" y="60" width="70" height="44" rx="6"/><text x="275" y="82" text-anchor="middle" dominant-baseline="central">SiLU</text>
+      <rect class="b" x="330" y="60" width="100" height="44" rx="6"/><text x="380" y="82" text-anchor="middle" dominant-baseline="central">conv 3×3</text>
+      <rect class="o" x="450" y="60" width="80" height="44" rx="6"/><text x="490" y="82" text-anchor="middle" dominant-baseline="central">+ t(α)</text>
+      <rect class="g" x="550" y="60" width="110" height="44" rx="6"/><text x="605" y="82" text-anchor="middle" dominant-baseline="central">GroupNorm</text>
+      <rect class="g" x="680" y="60" width="70" height="44" rx="6"/><text x="715" y="82" text-anchor="middle" dominant-baseline="central">SiLU</text>
+      <rect class="b" x="770" y="60" width="100" height="44" rx="6"/><text x="820" y="82" text-anchor="middle" dominant-baseline="central">conv 3×3</text>
+      <circle cx="920" cy="82" r="20" fill="#e6f4ec" stroke="#1b8a5a" stroke-width="2"/><text x="920" y="82" text-anchor="middle" dominant-baseline="central" font-weight="700">+</text>
+      <path class="ln" d="M72,82 L108,82"/><path class="ln" d="M222,82 L238,82"/><path class="ln" d="M312,82 L328,82"/><path class="ln" d="M432,82 L448,82"/>
+      <path class="ln" d="M532,82 L548,82"/><path class="ln" d="M662,82 L678,82"/><path class="ln" d="M752,82 L768,82"/><path class="ln" d="M872,82 L898,82"/>
+      <path class="ln sk" d="M40,58 L40,20 L920,20 L920,60"/><text x="380" y="14" class="mut">residual: the input is added back (identity path)</text>
+      <path class="ln" d="M942,82 L995,82"/>
+      <text x="440" y="140" class="mut">α embedding → one bias per channel</text><path class="ln" d="M490,125 L490,106"/>
+    </svg>
+    <div class="cols">
+      <ul class="small">
+        <li><b>Residual connection</b> $h+F(h)$: the block only learns a <b>correction</b>; doing nothing is easy ($F=0$). The identity path carries the gradient straight through → deep networks train well (He et al., 2016).</li>
+        <li>Same idea as the sampler itself: $x\leftarrow x+\Delta\alpha\,D_\theta(x,\alpha)$.</li>
+      </ul>
+      <ul class="small">
+        <li><b>Normalisation</b>: re-centres and re-scales the features → activations stay in the useful range of SiLU, training is stable with a large learning rate.</li>
+        <li><b>GroupNorm</b> rather than BatchNorm: statistics per image, because a batch mixes images at very different noise levels.</li>
+      </ul>
+    </div>
+  </section>
+  <section>
+    <h2>The code, and the scale of real models</h2>
+    <div class="cols c-wide-right">
+      <ul class="small">
+        <li><b>α embedding</b>: $\sin,\cos$ at 64 frequencies (as Transformer positional encodings) → MLP → $t\in\mathbb R^{128}$. Many frequencies let the net tell apart $\alpha=0.50$ and $0.51$.</li>
+        <li>Each block projects $t$ to a <b>per-channel bias</b>. Larger models also <em>scale</em> the features (FiLM / AdaGN).</li>
+        <li>Ours: <b>1.2 M parameters</b> (practical session: 0.34 M). Stable Diffusion 1.x U-Net: 860 M, with self-attention and cross-attention to the text at low resolution.</li>
+        <li>Recent models replace the U-Net by a <b>Transformer</b> on image patches (DiT, SD3, FLUX) — same role, same inputs and output.</li>
+      </ul>
+  <pre><code class="language-python">def timestep_embedding(a, dim, scale=1000.0):
+      half  = dim // 2
+      freqs = exp(-log(10000) * arange(half) / half)
+      args  = (a * scale)[:, None] * freqs[None]
+      return cat([args.sin(), args.cos()], dim=-1)
+
+  class ResBlock(nn.Module):
+      def forward(self, x, t):
+          h = self.c1(silu(self.n1(x)))       # GroupNorm, SiLU, conv 3x3
+          h = h + self.t(t)[:, :, None, None] # α injected: one bias per channel
+          h = self.c2(silu(self.n2(h)))
+          return h + self.skip(x)             # residual connection
+
+  # UNet.forward(x, a): t = MLP(timestep_embedding(a))
+  #   encoder: d1 -> down -> d2 -> down -> m1, m2
+  #   decoder: up -> cat(skip) -> u2 -> up -> cat(skip) -> u1 -> conv out</code></pre>
+    </div>
+  </section>
+</section>
+
+<section>
+  <h2>The model must know α (the “timestep”)</h2>
+  <div class="cols c-wide-left">
+    <div>
+      <ul>
+        <li>The network computes $D_\theta(x_\alpha,\ \alpha)$: the right correction depends on the <b>noise level</b>.</li>
+        <li>$\alpha$ is turned into a vector (sinusoids at many frequencies + a small MLP) and added in <b>every block</b>.</li>
+        <li>Without $\alpha$, the network has to guess it from the image alone.</li>
+      </ul>
+      <div class="box small"><p>Same seed, same $T$: with α (top) and without α (bottom).</p></div>
+    </div>
+    <div>
+      <div class="w-gen" data-models="iadb_d,iadb_d_notime" data-model="iadb_d" data-n="4" data-T="16" data-seed="3" data-noctrl="1" data-size="52"></div>
+      <div class="w-gen" data-models="iadb_d,iadb_d_notime" data-model="iadb_d_notime" data-n="4" data-T="16" data-seed="3" data-noctrl="1" data-size="52"></div>
+    </div>
+  </div>
+</section>
+
+<section id="net-recap">
+  <h2>Recap: anatomy of a denoiser</h2>
+  <table class="t" style="font-size:.66em">
+    <tr><th>Component</th><th>Why</th><th>Without it</th></tr>
+    <tr><td>3×3 convolutions</td><td>images are local and translation-invariant</td><td>millions of weights, learn every position separately</td></tr>
+    <tr><td>SiLU between layers</td><td>non-linearity, smooth, no saturation</td><td>the whole network collapses to one linear map</td></tr>
+    <tr><td>no activation at the output</td><td>the target $x_1-x_0$ is unbounded</td><td>predictions clipped</td></tr>
+    <tr><td>downsampling + more channels</td><td>global context at low cost</td><td>sees only a patch: can't decide which digit</td></tr>
+    <tr><td>skip connections (U)</td><td>keep the fine details</td><td>blurry, misplaced strokes</td></tr>
+    <tr><td>residual connections</td><td>learn corrections, gradients flow</td><td>deep network hard to train</td></tr>
+    <tr><td>GroupNorm</td><td>stable activations, per image</td><td>unstable / slow training</td></tr>
+    <tr><td>α embedding in every block</td><td>one network for all noise levels</td><td>must guess the noise level</td></tr>
+  </table>
+</section>
+
+<!-- ====================================================================== 6. TRAJECTORIES -->
+<section>
+  <h2>6 · The trajectory is not a straight line</h2>
+  <canvas class="space" width="1160" height="380" data-modes="data+noise+segments,data+noise+segments+curved"></canvas>
+  <span class="fragment"></span>
+  <p class="small">During training, each pair $(x_0,x_1)$ defines a <b>straight segment</b>. But at a given point, <em>many</em> segments cross: the network learns their mean $\mathbb E[x_1-x_0\mid x_\alpha]$, and the sampling trajectory is a <span class="ok">curve</span>.</p>
+</section>
+
+<section>
+  <h2>Deblending is ambiguous</h2>
+  <div class="cols c-wide-left">
+    <div class="w-toy-post" data-data="moons"></div>
+    <div>
+      <ul class="small">
+        <li>A <b>fixed</b> point $x_\alpha$ can come from many pairs $(x_0,x_1)$: the <em>posterior</em> of deblending.</li>
+        <li>Each sample: $x_0\!\leftarrow\!$ blue, $x_1\!\leftarrow\!$ green, <b>aligned</b> with $x_\alpha$.</li>
+        <li>$\bar x_1$ = barycentre of the green points; $\bar x_0=\dfrac{x_\alpha-\alpha\bar x_1}{1-\alpha}$.</li>
+        <li>Small $\alpha$: the posterior is wide ($\bar x_1\approx$ mean of the data). Large $\alpha$: it narrows.</li>
+        <li>$\ell^2$ loss ⇒ the network learns the <b>mean</b> of the posterior (proof in part 7).</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>The global flow: it converges, then diverges</h2>
+  <div class="cols c-wide-left">
+    <div class="w-toy-flow" data-view="det" data-T="50"></div>
+    <ul class="small">
+      <li>Intuition: each step moves $x_\alpha$ <b>towards the current guess</b> $\bar x_1$ — formally $\dfrac{dx_\alpha}{d\alpha}=\dfrac{\bar x_1(x_\alpha,\alpha)-x_\alpha}{1-\alpha}$ <span class="muted">(preview: derived in part 7)</span>.</li>
+      <li><b>Start</b> ($\alpha\approx0$): we know nothing about the end point, $\bar x_1\approx$ mean of the data ⇒ all points are <b>pulled towards the centre</b>.</li>
+      <li><b>End</b> ($\alpha\to1$): the posterior concentrates ⇒ they <b>diverge</b> towards specific data points.</li>
+      <li>This effect comes from how we train: each image can be mixed with every possible noise.</li>
+    </ul>
+  </div>
+</section>
+
+<section>
+  <h2>On real MNIST: trajectories projected in 2D</h2>
+  <div class="w-traj" data-models="iadb_d,iadb_d_reflow,iadb_b,iadb_c" data-model="iadb_d" data-n="140" data-T="48"></div>
+</section>
+
+<section id="onestep">
+  <h2>Why a single step does not work</h2>
+  <div class="cols c-wide-left">
+    <div class="w-steps" data-models="iadb_d,iadb_b,iadb_c" data-model="iadb_d" data-n="5" data-Ts="1,2,4,8,16,32,64" data-size="48"></div>
+    <div>
+      <p class="small">For $T=1$: $\alpha_0=0$, so $x_\alpha=x_0$ and the posterior of $x_1$ is the whole of $p_1$:</p>
+      $$x_1=x_0+D_\theta(x_0,0)=\mathbb E[x_1]$$
+      <p class="small">→ <b>the mean image</b> of the dataset, the same for every noise.</p>
+      <p class="small">With more steps, we follow the curve better: Euler's error decreases with $T$. Cost: $T$ network evaluations.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ====================================================================== 7. TRAINING AND SAMPLING (formal slides in the vertical stacks) -->
+<section>
+  <section>
+    <h2>7 · Training and sampling: the algorithm</h2>
+    $$\mathcal L(\theta)=\mathbb E_{\alpha\sim\mathcal U[0,1],\ x_0\sim\mathcal N(0,I),\ x_1\sim p_{\text{data}}}\Big[\big\|D_\theta\big(\underbrace{(1-\alpha)x_0+\alpha x_1}_{\text{input }x_\alpha},\ \alpha\big)-\underbrace{(x_1-x_0)}_{\text{target }v}\big\|^2\Big]$$
+    <ul class="small">
+      <li>Three independent draws per training example: an image, a noise, a noise level. <b>No posterior is ever sampled</b>: each pair $(x_0,x_1)$ is a single, “wrong” but unbiased guess of where $x_\alpha$ came from.</li>
+      <li>The target $v=x_1-x_0$ is the velocity of the straight segment through $x_\alpha$. The network can only learn its <b>average</b> over all segments through $x_\alpha$ (as in part 6).</li>
+    </ul>
+  <pre><code class="language-python"># training (Algo. 3)                           # generation (Algo. 4), T steps
+  x1 = images; x0 = randn_like(x1)               x = randn(...)                    # x0 ~ N(0, I)
+  a  = rand(B)                                   for t in range(T):
+  xa = (1 - a)*x0 + a*x1                             a, an = t/T, (t+1)/T
+  loss = mse(net(xa, a), x1 - x0)                    x = x + (an - a) * net(x, a)  # Euler on dx/dα</code></pre>
+  </section>
+  <section id="loss-mean">
+    <h2>Why the ℓ² loss learns the posterior mean</h2>
+    <p class="small">Fix $\alpha$. Write $X=x_\alpha$ (input) and $V=x_1-x_0$ (random target). For <em>any</em> function $f$:</p>
+    $$\mathbb E\,\|f(X)-V\|^2\;=\;\underbrace{\mathbb E\,\big\|f(X)-\mathbb E[V\mid X]\big\|^2}_{\text{approximation error: }\to 0\text{ for the ideal net}}\;+\;\underbrace{\mathbb E\,\big\|V-\mathbb E[V\mid X]\big\|^2}_{\text{posterior variance: does not depend on }\theta}$$
+    <p class="tiny" style="margin-top:-.4em">(the cross term vanishes: conditionally on $X$, $f(X)-\mathbb E[V|X]$ is constant and $\mathbb E\big[\mathbb E[V|X]-V\mid X\big]=0$)</p>
+    <div class="cols">
+      <div class="box ok">
+        <p><b>The minimiser is</b></p>
+        $$f^\star(x_\alpha,\alpha)=\mathbb E[x_1-x_0\mid x_\alpha]=\bar x_1-\bar x_0$$
+        <p class="small">— exactly the velocity of the ODE. Regressing on random, independent pairs is enough to learn the mean of the deblending posterior. (Same trick as <em>denoising score matching</em> and <em>conditional flow matching</em>.)</p>
+      </div>
+      <div>
+        <ul class="small">
+          <li><b>The loss never reaches 0.</b> Its floor is the average posterior variance: a “high” loss can be optimal; it says nothing about sample quality by itself.</li>
+          <li><b>The norm matters.</b> $\ell^1$ → the posterior <em>median</em>, which is not the right velocity (experiment in the paper: it fails). Perceptual / adversarial losses also break the theory.</li>
+          <li>With finite capacity and data, $f_\theta\approx f^\star$ only — errors are what the variants and schedules fight against.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+  <section id="loss-alpha">
+    <h2>The loss across noise levels</h2>
+    <div class="cols c-wide-left">
+      <div class="w-loss" data-models="iadb_d,iadb_b,iadb_c,iadb_d_notime"></div>
+      <div>
+        <ul class="small">
+          <li>The loss is an <b>average over α</b>: each noise level is a different regression problem, with its own floor.</li>
+          <li><b>Choosing the target = choosing a weighting.</b> Since $\bar x_1=x_\alpha+(1-\alpha)v$ and $\bar x_0=x_\alpha-\alpha v$:
+            $$\begin{aligned}\|\hat x_1-x_1\|^2&=(1-\alpha)^2\,\|\hat v-v\|^2\\ \|\hat x_0-x_0\|^2&=\alpha^2\,\|\hat v-v\|^2\end{aligned}$$
+            Predicting the noise (b) ≈ a $v$-loss weighted by $\alpha^2$: almost <b>no signal near α = 0</b>, where the global structure is decided. Predicting the image (c): no signal near α = 1.</li>
+          <li><b>The distribution of α</b> is a weighting too: $\mathcal U[0,1]$ here; Stable Diffusion 3 uses a logit-normal that favours mid-range α (Esser et al., 2024).</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+</section>
+
+<section>
+  <section>
+    <h2>Random or average deblending: the same limit</h2>
+    <div class="w-toy-flow" data-view="both" data-T="5"></div>
+    <p class="small"><b>Left</b>: at each step, pick <em>one</em> random pair $(x_0,x_1)$ that could have produced the point, and re-blend it at the next α (Algo 1). <b>Right</b>: re-blend the <em>average</em> guess $(\bar x_0,\bar x_1)$, which is what the network learns (Algo 2). As $T$ grows both converge to the same curve: <b>random → deterministic</b>, for any $p_0$ with finite variance (theorem of the paper). Exact posterior here, no network.</p>
+  </section>
+  <section>
+    <h2>α-blending and α-deblending</h2>
+    <p>Two arbitrary densities $p_0,p_1$ (finite variance). For $(x_0,x_1)\sim p_0\times p_1$:</p>
+    $$x_\alpha=(1-\alpha)\,x_0+\alpha\,x_1\ \sim\ p_\alpha\qquad(\text{blending})$$
+    <p><b>Deblending</b> = the inverse operation: draw $(x_0,x_1)$ that <em>could have</em> produced $x_\alpha$, i.e. sample the posterior
+    $(x_0,x_1)\mid(x_\alpha,\alpha)$.</p>
+    <div class="box"><p><b>Key property</b> (law of total probability). If $x_\alpha$ is <b>fixed</b>, the posterior is not $p_0\times p_1$. If $x_\alpha\sim p_\alpha$ is <b>random</b>, deblending gives back exactly $(x_0,x_1)\sim p_0\times p_1$.</p></div>
+    <p><b>Chaining</b> $\alpha_1$-deblending then $\alpha_2$-blending therefore maps a sample of $p_{\alpha_1}$ to a sample of $p_{\alpha_2}$.</p>
+  </section>
+  <section>
+    <h2>Iterating: two algorithms, one limit</h2>
+    <div class="cols">
+      <div class="box">
+        <p><b>Algo 1 — stochastic</b>, $\alpha_t=t/T$</p>
+        $$\begin{aligned}(x_0,x_1)&\sim(p_0\times p_1)\mid(x_{\alpha_t},\alpha_t)\\ x_{\alpha_{t+1}}&=(1-\alpha_{t+1})\,x_0+\alpha_{t+1}\,x_1\end{aligned}$$
+      </div>
+      <div class="box data">
+        <p><b>Algo 2 — deterministic</b></p>
+        $$\begin{aligned}(\bar x_0,\bar x_1)&=\mathbb E\big[(x_0,x_1)\mid(x_{\alpha_t},\alpha_t)\big]\\ x_{\alpha_{t+1}}&=(1-\alpha_{t+1})\,\bar x_0+\alpha_{t+1}\,\bar x_1\end{aligned}$$
+      </div>
+    </div>
+    <p>Each step moves the point by $\Delta x_\alpha=(x_1-x_0)\,\Delta\alpha$. As $T\to\infty$, the random steps average out:</p>
+    $$\boxed{\ dx_\alpha=(\bar x_1-\bar x_0)\,d\alpha\ }\qquad \bar x_i=\bar x_i(x_\alpha,\alpha)$$
+    <p class="small">The mapping $x_0\mapsto x_1$ is <b>deterministic</b>, for <em>any</em> $p_0$ (not only Gaussian). It is the velocity field previewed in part 6. What remains is computing $\bar x_1-\bar x_0$: we learn it with a network.</p>
+  </section>
+</section>
+
+<section>
+  <section id="stochastic">
+    <h2>Deterministic or stochastic sampling?</h2>
+    <div class="cols c-wide-right">
+      <div>
+        <p class="small">From the network's $(\bar x_0,\bar x_1)$ at level $\alpha$, go to $\alpha'$ by re-blending — and optionally replace part of $\bar x_0$ by <b>fresh noise</b> $z\sim\mathcal N(0,I)$:</p>
+        $$x_{\alpha'}=\alpha'\,\bar x_1+\sqrt{(1-\alpha')^2-s^2}\ \bar x_0+s\,z$$
+        <p class="tiny">$s=\eta\,\dfrac{1-\alpha'}{1-\alpha}\sqrt{(1-\alpha)^2-\big(\tfrac{\alpha}{\alpha'}\big)^2(1-\alpha')^2}$ &nbsp;(DDIM's $\sigma_t$, written with α)</p>
+        <ul class="small">
+          <li>$\eta=0$: exactly the Euler step of the ODE — <b>deterministic</b>, invertible, the noise $x_0$ fixes the image.</li>
+          <li>$\eta=1$: DDPM's ancestral sampling (posterior $q(x_{\alpha'}\mid x_\alpha,x_1{=}\bar x_1)$) — <b>stochastic</b>: same $x_0$, different images.</li>
+          <li>Both have the same marginals $p_\alpha$ with an ideal network. In practice: noise injection <b>corrects</b> accumulated errors (good at large $T$), but blurs at small $T$.</li>
+        </ul>
+      </div>
+      <div class="w-eta" data-etas="0,0.5,1" data-Ts="4,16,64" data-n="3" data-size="50"></div>
+    </div>
+  </section>
+  <section id="score">
+    <h2>The denoiser is a score: the link with score matching</h2>
+    <div class="cols c-wide-right">
+      <div>
+        <ul class="small">
+          <li><b>Score</b> of a density: $s_\alpha(x)=\nabla_x\log p_\alpha(x)$, the direction in which the density of noisy images increases fastest.</li>
+          <li>With Gaussian noise, $x_\alpha\mid x_1\sim\mathcal N\big(\alpha x_1,(1-\alpha)^2I\big)$, and <b>Tweedie's formula</b> gives
+            $$\alpha\,\bar x_1=x_\alpha+(1-\alpha)^2\,\nabla\log p_\alpha(x_\alpha)$$</li>
+          <li>Hence, everything the network predicts is a <b>rescaled score</b>:
+            $$\begin{aligned}\nabla\log p_\alpha(x)&=-\frac{\bar x_0}{1-\alpha}\\ \bar x_1-\bar x_0&=\frac{x+(1-\alpha)\,\nabla\log p_\alpha(x)}{\alpha}\end{aligned}$$</li>
+          <li>Variant (b) = DDPM's $\varepsilon_\theta=-\sigma\,\nabla\log p$; regressing on random pairs = <b>denoising score matching</b> (Vincent, 2011).</li>
+          <li>Score-based view (Song et al., 2021): noising = an SDE; sampling = the reverse SDE (<em>stochastic</em>) or the probability-flow ODE (<em>deterministic</em>) — both only need the score.</li>
+        </ul>
+      </div>
+      <div class="w-toy-post" data-data="moons" data-score="1" data-alpha="0.6"></div>
+    </div>
+  </section>
+  <section>
+    <h2>The classic equations: DDPM</h2>
+    <p class="small muted">DDPM notation: $x_0$ = image, $x_T$ = noise.</p>
+    <p><b>Forward</b> (Markov chain that adds noise) and closed form:</p>
+    $$q(x_t\mid x_{t-1})=\mathcal N\!\big(\sqrt{1-\beta_t}\,x_{t-1},\ \beta_t I\big),\qquad x_t=\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\,\varepsilon,\quad \bar\alpha_t=\prod_{s\le t}(1-\beta_s)$$
+    <p><b>Training</b>: predict the noise.</p>
+    $$\mathcal L=\mathbb E_{t,\,x_0,\,\varepsilon}\ \big\|\varepsilon-\varepsilon_\theta(x_t,t)\big\|^2$$
+    <p><b>Stochastic backward</b>:</p>
+    $$x_{t-1}=\frac{1}{\sqrt{1-\beta_t}}\Big(x_t-\frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\,\varepsilon_\theta(x_t,t)\Big)+\sigma_t z,\quad z\sim\mathcal N(0,I)$$
+    <p class="tiny">Ho, Jain, Abbeel (2020). Theoretical framework: Markov chains, Langevin / score matching, SDEs (Song et al., 2021).</p>
+  </section>
+  <section>
+    <h2>DDIM: the deterministic version</h2>
+    <p>Removing the injected noise ($\sigma_t=0$) gives an <b>ODE</b> (“probability flow”):</p>
+    $$x_{t-1}=\sqrt{\bar\alpha_{t-1}}\ \hat x_0+\sqrt{1-\bar\alpha_{t-1}}\ \varepsilon_\theta(x_t,t),\qquad \hat x_0=\frac{x_t-\sqrt{1-\bar\alpha_t}\,\varepsilon_\theta(x_t,t)}{\sqrt{\bar\alpha_t}}$$
+    <ul>
+      <li>Fewer iterations than stochastic DDPM, and an initial noise that <b>determines</b> the image (editing, interpolation).</li>
+      <li>But the derivation inherits the stochastic framework: Langevin, score, assumption that $p_0$ is <b>Gaussian</b>.</li>
+    </ul>
+    <div class="box"><p>The paper's question: <em>is there a simpler way to derive a deterministic diffusion?</em></p></div>
+    <p class="tiny">Song, Meng, Ermon (2021), <em>Denoising Diffusion Implicit Models</em>.</p>
+  </section>
+  <section>
+    <h2>Link with DDIM, and what the paper gains</h2>
+    <div class="cols c-wide-left">
+      <div>
+        <p class="small">If $p_0$ is Gaussian, the change of variable
+        $$y_t=\frac{x_t}{\sqrt{\bar\alpha_t}+\sqrt{1-\bar\alpha_t}}=\beta_t\,x_{\text{data}}+(1-\beta_t)\,\varepsilon,\quad \beta_t=\frac{\sqrt{\bar\alpha_t}}{\sqrt{\bar\alpha_t}+\sqrt{1-\bar\alpha_t}}$$
+        turns the DDIM update into <b>variant (b)</b> of α-(de)blending (with $\alpha=\beta_t$): <b>same mapping</b> noise → image, trajectories parametrised differently.</p>
+        <ul class="small">
+          <li>Simpler derivation; no need for a Gaussian $p_0$.</li>
+          <li>Numerically more stable formulation (variant (d)).</li>
+        </ul>
+      </div>
+      <div>
+        <p class="small"><b>FID on CIFAR</b> (lower = better), same conditions:</p>
+        <table class="t">
+          <tr><th>T</th><th>4</th><th>8</th><th>16</th><th>32</th><th>128</th></tr>
+          <tr><td>DDIM</td><td>58.5</td><td>20.9</td><td>11.0</td><td>7.7</td><td>6.2</td></tr>
+          <tr><td>IADB</td><td>50.7</td><td>16.7</td><td>8.7</td><td>6.5</td><td>5.6</td></tr>
+        </table>
+        <p class="tiny">Heitz et al. 2023, Fig. 12. IADB is better “most of the time”, not everywhere (e.g. CelebA at small T).</p>
+      </div>
+    </div>
+  </section>
+  <section>
+    <h2>Notation dictionary</h2>
+    <table class="t">
+      <tr><th></th><th>α-(de)blending (this course)</th><th>DDPM / DDIM</th><th>Flow matching / rectified flow</th></tr>
+      <tr><td>Noise</td><td>$x_0$, $\alpha=0$</td><td>$x_T$ (or $\varepsilon$), $t=T$</td><td>$x_0$ (or $z$), $t=0$</td></tr>
+      <tr><td>Data</td><td>$x_1$, $\alpha=1$</td><td>$x_0$, $t=0$</td><td>$x_1$, $t=1$</td></tr>
+      <tr><td>Mix</td><td>$(1-\alpha)x_0+\alpha x_1$</td><td>$\sqrt{\bar\alpha_t}\,x_{\text{data}}+\sqrt{1-\bar\alpha_t}\,\varepsilon$</td><td>$(1-t)\,x_0+t\,x_1$</td></tr>
+      <tr><td>Network predicts</td><td>variant (d): $\bar x_1-\bar x_0$</td><td>$\varepsilon$ ≈ variant (b); $x_{\text{data}}$ ≈ (c); <em>v</em> (Salimans &amp; Ho) ≈ (d)</td><td>$v_\theta=\mathbb E[x_1-x_0\mid x_t]$</td></tr>
+      <tr><td>Sampling</td><td>ODE in $\alpha$, Euler / RK2</td><td>DDPM: SDE; DDIM: ODE</td><td>ODE, standard solvers</td></tr>
+    </table>
+    <p class="small">Mind the conventions: the direction of time changes from one paper to the next.</p>
+  </section>
+</section>
+
+<!-- ====================================================================== 8. VARIANTS -->
+<section>
+  <section>
+    <h2>8 · What should the network predict?</h2>
+    <table class="t">
+      <tr><th>Variant</th><th>The network learns…</th><th>Update $x_{\alpha_{t+1}}=$</th><th>Stability</th></tr>
+      <tr><td>(a)</td><td>$(\bar x_0,\bar x_1)$</td><td>$(1-\alpha_{t+1})\bar x_0+\alpha_{t+1}\bar x_1$</td><td class="bad">unstable</td></tr>
+      <tr><td>(b)</td><td>$\bar x_0$ <span class="muted">(the noise, ≈ DDIM)</span></td><td>$\bar x_0+\dfrac{\alpha_{t+1}}{\alpha_t}(x_{\alpha_t}-\bar x_0)$</td><td class="bad">division by $\alpha_t$</td></tr>
+      <tr><td>(c)</td><td>$\bar x_1$ <span class="muted">(the denoised image)</span></td><td>$\bar x_1+\dfrac{1-\alpha_{t+1}}{1-\alpha_t}(x_{\alpha_t}-\bar x_1)$</td><td class="bad">division by $1-\alpha_t$</td></tr>
+      <tr><td>(d)</td><td>$\bar x_1-\bar x_0$ <span class="muted">(the difference)</span></td><td>$x_{\alpha_t}+(\alpha_{t+1}-\alpha_t)(\bar x_1-\bar x_0)$</td><td class="ok">stable</td></tr>
+    </table>
+    <ul>
+      <li>All four are <b>equivalent in theory</b>: each is deduced from the others via $x_\alpha=(1-\alpha)\bar x_0+\alpha\bar x_1$.</li>
+      <li>In practice, the stability of training <b>and</b> of sampling differs markedly.</li>
+    </ul>
+    <p class="tiny">Heitz et al. 2023, Table 1.</p>
+  </section>
+  <section>
+    <h2>Why (d) is more stable</h2>
+    <ul>
+      <li><b>(a)</b>: the new state is <em>recomputed from the network outputs</em> instead of updating the current state: regression errors pile up, all the more as $T$ grows.</li>
+      <li><b>(b)</b> and <b>(c)</b>: divisions by $\alpha_t$ or $1-\alpha_t$ ⇒ <b>error amplification</b> near 0 or 1 (the DDIM sampler starts at $\varepsilon>0$ to avoid the $1/0$).</li>
+      <li><b>(d)</b>: <b>additive</b> update, no division — it is the direct discretisation of the ODE $dx_\alpha=(\bar x_1-\bar x_0)\,d\alpha$.</li>
+      <li>Balanced learning: the target $\bar x_1-\bar x_0$ has a more even magnitude across $\alpha$ than $\bar x_0$ alone — the loss weighting seen in part 7.</li>
+    </ul>
+    <div class="box"><p>The same reasoning led to other stable parametrisations (<em>v-prediction</em>, flow matching).</p></div>
+  </section>
+</section>
+
+<section id="variants">
+  <h2>You be the judge: the 4 variants</h2>
+  <div class="w-variants" data-Ts="2,4,8,16,64,256"></div>
+  <p class="small">Same noise for all. Look: which one stays clean when $T$ is very large? Which one degrades at very small $T$?</p>
+</section>
+
+<!-- ====================================================================== 9. EXTENSIONS -->
+<section>
+  <h2>9 · Scheduling and solvers</h2>
+  <div class="cols">
+    <div class="w-sched"></div>
+    <div>
+      <ul class="small">
+        <li><b>Schedule</b>: the sequence $\alpha_0<\dots<\alpha_T$ at which the network is evaluated. Uniform by default; cosine $\alpha_t=1-\cos\!\big(\tfrac{t}{T}\tfrac\pi2\big)$ tightens the steps near $\alpha=0$.</li>
+        <li>During training: $\alpha\sim\mathcal U[0,1]$. Another distribution can be chosen to allocate the network's capacity.</li>
+        <li><b>Solver</b>: Euler (order 1) vs midpoint / 2nd-order Runge-Kutta (Algo. 5 of the paper): 2 evaluations per step, much smaller error at small $T$.</li>
+        <li>Karras et al. (2022): the full design space (schedules, solvers, preconditioning).</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>Latent diffusion</h2>
+  <svg class="diag" viewBox="0 0 900 170">
+    <rect class="o" x="10" y="50" width="80" height="70" rx="6"/><text x="50" y="85" text-anchor="middle" dominant-baseline="central">image x</text>
+    <polygon class="b" points="115,40 205,65 205,105 115,130"/><text x="152" y="85" text-anchor="middle" dominant-baseline="central">E</text>
+    <rect class="g" x="235" y="55" width="70" height="60" rx="6"/><text x="270" y="85" text-anchor="middle" dominant-baseline="central">z₁ ∈ ℝ¹⁶</text>
+    <rect class="b" x="350" y="40" width="230" height="90" rx="8"/><text x="465" y="74" text-anchor="middle" dominant-baseline="central">diffusion (IADB)</text><text x="465" y="96" text-anchor="middle" dominant-baseline="central">noise z₀ → z₁ in ℝ¹⁶</text>
+    <polygon class="b" points="615,65 705,40 705,130 615,105"/><text x="668" y="85" text-anchor="middle" dominant-baseline="central">D</text>
+    <rect class="o" x="735" y="50" width="80" height="70" rx="6"/><text x="775" y="85" text-anchor="middle" dominant-baseline="central">x̂</text>
+    <path class="ln" d="M92,85 L113,85"/><path class="ln" d="M207,85 L233,85"/><path class="ln" d="M307,85 L348,85"/><path class="ln" d="M582,85 L613,85"/><path class="ln" d="M707,85 L733,85"/>
+  </svg>
+  <div class="cols c-wide-left">
+    <ul class="small">
+      <li>Train an auto-encoder (a <b>perceptual compression</b> bottleneck), then diffuse <b>in the latent space</b>: a much smaller network, much less compute.</li>
+      <li>This is the principle of Stable Diffusion (Rombach et al., 2022); the AE (often regularised like a VAE) plays the role of the “eye”, diffusion that of the “imagination”.</li>
+      <li>Here: 16 numbers instead of 1024 pixels, an MLP network instead of a U-Net.</li>
+    </ul>
+    <div class="w-gen" data-models="latent_iadb,iadb_d" data-model="latent_iadb" data-n="6" data-T="16" data-noctrl="1" data-size="52"></div>
+  </div>
+</section>
+
+<section>
+  <section id="reflow">
+    <h2>Rectified flow: straightening the trajectories</h2>
+    <ul class="small">
+      <li>Curved trajectories ⇒ many steps needed.</li>
+      <li><b>Reflow</b>: with the trained model, generate pairs $(x_0,\ x_1'=\text{ODE}(x_0))$, then <b>re-train</b> on <em>these</em> coupled pairs instead of independent ones ⇒ the training segments cross less ⇒ <b>straighter</b> trajectories, good results with few steps.</li>
+      <li>In terms of the loss: coupled pairs shrink the posterior variance, i.e. the irreducible floor of the loss.</li>
+      <li>Other routes to few steps: progressive distillation, <em>consistency models</em>.</li>
+    </ul>
+    <div class="w-steps" data-multi="iadb_d,iadb_d_reflow" data-n="6" data-Ts="1,2,4,8" data-size="46" data-seed="6"></div>
+  </section>
+  <section>
+    <h2>Flow matching: the same loss under another name</h2>
+    <p>The same object from another angle: learn a <b>velocity field</b> $v_\theta(x,t)$ and integrate $\dot x=v_\theta(x,t)$ from $t=0$ (noise) to $t=1$ (data).</p>
+    $$\mathcal L_{\text{FM}}=\mathbb E_{t,\,x_0,\,x_1}\big\|v_\theta\big((1-t)x_0+t x_1,\ t\big)-(x_1-x_0)\big\|^2$$
+    <ul>
+      <li>This is <b>exactly the α-(de)blending loss</b>: linear conditional trajectories, marginal field $v^\star(x,t)=\mathbb E[x_1-x_0\mid x_t=x]$.</li>
+      <li>Flow matching (Lipman et al., 2022), rectified flow (Liu et al., 2022), stochastic interpolants (Albergo &amp; Vanden-Eijnden, 2022): same building blocks, different presentations.</li>
+      <li>Strength: a unified framework (ODE, standard solvers), and $\mathcal N(0,I)$ can be replaced by any $p_0$.</li>
+    </ul>
+  </section>
+</section>
+
+<section>
+  <h2>Conditioning and guidance (the “prompt”)</h2>
+  <ul>
+    <li>Add the condition $c$ as an input of the network: $D_\theta(c,\,x_\alpha,\,\alpha)$ (class, text encoded by CLIP/T5, degraded image…). In the paper: image restoration conditioned on the corrupted image.</li>
+    <li><b>Classifier-free guidance</b> (Ho &amp; Salimans, 2022): one network trained with and without $c$; at inference we extrapolate,
+      $$\tilde v=v_\theta(x,\alpha,\varnothing)+w\big(v_\theta(x,\alpha,c)-v_\theta(x,\alpha,\varnothing)\big),\quad w>1$$
+      more faithful to the prompt, at the cost of diversity.</li>
+    <li>In our pseudo-space: $c$ restricts the target to a sub-region of the manifold.</li>
+  </ul>
+  <canvas class="space" width="1160" height="240" data-modes="data+noise+prompt"></canvas>
+</section>
+
+<section id="cfg">
+  <h2>Guidance in practice: a class-conditional MNIST model</h2>
+  <div class="cols" style="grid-template-columns:2.1fr 1fr">
+    <div class="w-cfg" data-cls="7" data-ws="0,1,2,4,8" data-n="10" data-size="50"></div>
+    <div>
+      <ul class="small">
+        <li>One U-Net, $c\in\{0,\dots,9\}$ added to the α embedding; during training the label is replaced by “∅” <b>10% of the time</b> → the same network gives $v_\theta(x,\alpha,c)$ and $v_\theta(x,\alpha,\varnothing)$.</li>
+        <li>Same noise in every row: only $w$ changes.</li>
+        <li>$w=0$: unconditional (any digit); $w=1$: conditional; $w&gt;1$: the difference is <b>amplified</b> → more typical, thicker digits, less diversity; very large $w$: saturation, artefacts.</li>
+        <li>The % is measured by an independent MNIST classifier.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ====================================================================== 10. EVALUATION -->
+<section>
+  <h2>10 · How do we evaluate a generative model?</h2>
+  <div class="cols">
+    <div>
+      <ul class="small">
+        <li>No ground truth for a <em>new</em> image: we compare <b>distributions</b>, generated vs real, in the feature space of a pretrained network (Inception for photos).</li>
+        <li><b>FID</b> (Heusel et al., 2017): fit a Gaussian to each feature set,
+          $$\mathrm{FID}=\|\mu_r-\mu_g\|^2+\mathrm{Tr}\big(\Sigma_r+\Sigma_g-2(\Sigma_r\Sigma_g)^{1/2}\big)$$
+          one number, lower = better; mixes quality and diversity.</li>
+        <li><b>Precision / recall</b> (Kynkäänniemi et al., 2019): k-NN balls around each sample.
+          Precision = generated samples that fall near real ones (<b>quality</b>); recall = real samples covered by generated ones (<b>diversity</b>, mode collapse ⇒ low recall).</li>
+      </ul>
+    </div>
+    <div>
+      <ul class="small">
+        <li><b>Likelihood</b> (bits/dim): exact for flows and autoregressive models, a bound for VAE / diffusion; poorly correlated with visual quality.</li>
+        <li><b>Prompt fidelity</b>: CLIP score, VQA-based scores; <b>human</b> preference studies remain the reference.</li>
+      </ul>
+      <div class="box warn small">
+        <p><b>Pitfalls</b></p>
+        <ul><li>FID is biased: it depends on the number of samples → compare at equal $n$ (≥ 10k in papers).</li>
+        <li>It depends on the feature network, its resolution, its training data.</li>
+        <li>Memorising the training set gives an excellent FID.</li></ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="eval">
+  <h2>Measuring our models</h2>
+  <div class="w-eval" data-models="real,iadb_d,iadb_d_reflow,latent_iadb,gan,vae,ae" data-n="1000" data-T="32"></div>
+  <p class="small">“FID-MNIST”: same formulas, features from a small MNIST classifier instead of Inception. The “real images” row is the floor: two independent sets of real images.</p>
+</section>
+
+<section>
+  <h2>Biases and limitations</h2>
+  <div class="cols">
+    <ul class="small">
+      <li><b>Data bias</b>: the model reproduces (and amplifies) the training distribution — stereotypes, over- and under-representation.</li>
+      <li><b>Memorisation</b>: our 2D toy, with the exact posterior on finite data, returns training points. Real models sometimes regenerate training images (Carlini et al., 2023).</li>
+      <li><b>Hallucinations</b>: hands, text, global consistency; the model produces the plausible, not the true.</li>
+    </ul>
+    <ul class="small">
+      <li><b>Cost</b>: $T$ network evaluations per image; training needs lots of data and compute.</li>
+      <li><b>Evaluation</b>: no single metric; quality ≠ diversity ≠ prompt fidelity.</li>
+      <li><b>Law &amp; consent</b>: copyright, personal data, opt-out.</li>
+      <li>Safeguards: filtering, red-teaming, provenance.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ====================================================================== 11. DETECTION -->
+<section>
+  <h2>11 · Detecting generated images: the problem</h2>
+  <div class="cols">
+    <div>
+      <ul class="small">
+        <li><b>Passive</b> detection: decide real / generated from the pixels alone, after the fact. <b>Active</b>: the generator marks its outputs (watermark) or the capture device signs them (provenance).</li>
+        <li><b>Closed world</b>: the generators are known at training time. <b>Open world</b>: tomorrow's generator is not — the realistic and hard case.</li>
+        <li>Metrics: <b>ROC AUC</b> (threshold-free; 0.5 = chance), accuracy or <b>TPR at a low false-positive rate</b> (e.g. 1 %): flagging real photos as fake is costly, and real images vastly outnumber fakes (base rates).</li>
+        <li>Real-world conditions: JPEG re-compression, resizing, cropping, screenshots — social networks <em>launder</em> most traces.</li>
+      </ul>
+    </div>
+    <div>
+      <div class="box warn small">
+        <p><b>Shortcut learning: check the format first</b></p>
+        <ul>
+          <li>Real images are often JPEG and fakes PNG; sizes differ; metadata differs. A detector happily learns <em>that</em> (Grommelt et al., 2024).</li>
+          <li>On our MNIST models we hit two shortcuts ourselves: generated pixels are <b>not 8-bit values</b>, and the 2-pixel padding is <b>not exactly black</b>. Every image in the next demos is therefore quantised to 8 bits and its border reset.</li>
+        </ul>
+      </div>
+      <p class="small">Three families of passive cues follow: <b>noise residuals</b>, <b>learned detectors</b>, <b>reconstruction / inversion</b> by a generative model. Then <b>watermarks</b>.</p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>Noise residuals: the fingerprint of a generator</h2>
+  <div class="cols" style="grid-template-columns:1fr 1.25fr">
+    <div>
+      <ul class="small">
+        <li>Remove the content, keep the “noise”: $r=x-f(x)$, with $f$ a denoiser (here a local mean, i.e. a high-pass filter).</li>
+        <li><b>Cameras</b>: sensor non-uniformities leave a stable pattern in $r$ (PRNU) — identifies the camera (Lukáš et al., 2006).</li>
+        <li><b>Generators</b> too (Marra et al., 2019): averaging many residuals cancels content and keeps the <b>fingerprint</b> $\bar r$; detection = correlation $\langle r,\bar r_{\text{fake}}-\bar r_{\text{real}}\rangle$.</li>
+        <li><b>Spectra</b>: upsampling layers (transposed convolutions) create <b>periodic peaks</b> in the Fourier spectrum of $r$ (Durall et al., Frank et al., 2020); decoders that blur <b>lack high frequencies</b>. Diffusion models leave weaker but measurable traces (Corvi et al., 2023).</li>
+        <li>Detector: project the log power spectrum $\log|\mathcal F r|^2$ on $\log(P_{\text{fake}}/P_{\text{real}})$.</li>
+      </ul>
+    </div>
+    <div class="w-spectrum" data-models="gan,iadb_d,latent_iadb,vae" data-n="1000"></div>
+  </div>
+</section>
+
+<section>
+  <h2>Learned detectors, and why they fail to generalise</h2>
+  <div class="cols">
+    <div>
+      <ul class="small">
+        <li><b>CNNSpot</b> (Wang et al., 2020): ResNet-50 trained real vs <em>one</em> GAN (ProGAN, 20 classes), with blur + JPEG augmentation → generalises surprisingly well <em>to other GANs</em>.</li>
+        <li>But detectors trained on GANs <b>collapse on diffusion images</b>, and vice versa (Corvi et al., 2023): they learn the artefacts of the training generator, not “fakeness”.</li>
+        <li>Patch-level classifiers: artefacts are local, and textures generalise better than global content (Chai et al., 2020).</li>
+        <li><b>UnivFD</b> (Ojha et al., 2023): no training of the backbone — frozen <b>CLIP</b> features + nearest neighbour / linear probe; the feature space was not shaped by one generator, and generalises much better.</li>
+        <li>Robustness: training-time augmentations (JPEG, resize) are essential; adversarial perturbations can still fool any fixed detector.</li>
+      </ul>
+    </div>
+    <div>
+      <div class="box">
+        <p><b>Our experiment</b> (next slide, row 1): a small CNN trained on real MNIST vs <b>GAN</b> digits only, tested on all generators.</p>
+        <p class="small">It also catches the VAE and latent IADB (shared blur / decoder cues)… and is near chance on the pixel diffusion model.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="detect">
+  <h2>Reconstruction and inversion: use a generative model to detect</h2>
+  <div class="cols" style="grid-template-columns:1fr 1.15fr">
+    <div>
+      <ul class="small">
+        <li><b>AEROBLADE</b> (Ricker et al., 2024), training-free: images from a latent diffusion model are <em>outputs of its decoder</em>, so its auto-encoder reconstructs them almost perfectly. Score = LPIPS$\big(x,\,D(E(x))\big)$, min over the AEs of known models. Low error ⇒ generated.</li>
+        <li><b>DIRE</b> (Wang et al., 2023): invert $x$ to noise with DDIM, regenerate $x'$, and train a classifier on the error image $|x-x'|$: generated images are reconstructed better.</li>
+        <li><b>Inversion statistics</b>: a deterministic diffusion model is an invertible map noise ↔ image. Its inverse should send its own samples back to typical $\mathcal N(0,I)$ noise; real images land on <b>atypical</b> noise. (Exact likelihood: change of variables along the ODE.) Zero-shot likelihood detectors exist too (ZED, Cozzolino et al., 2024).</li>
+      </ul>
+    </div>
+    <div class="w-detect" data-models="gan,iadb_d,latent_iadb,vae" data-n="500"></div>
+  </div>
+</section>
+
+<section id="treering">
+  <h2>Active detection: watermark the starting noise (Tree-Ring)</h2>
+  <div class="cols" style="grid-template-columns:1fr 1.35fr">
+    <div>
+      <ul class="small">
+        <li>Tree-Ring (Wen et al., 2023) only works because sampling is a <b>deterministic, invertible ODE</b>:
+          <ol>
+            <li>in the Fourier transform of $x_0\sim\mathcal N(0,I)$, overwrite a band of low frequencies by a secret key (original: constant on each ring);</li>
+            <li>generate as usual;</li>
+            <li>detect: invert the ODE (image → noise), measure $\big\|\mathcal F(\hat x_0)-\text{key}\big\|$ on the rings.</li>
+          </ol></li>
+        <li>Rings ⇒ rotation-invariant; in the noise, not the pixels ⇒ no visible pattern, survives mild edits.</li>
+        <li>Price: the key fixes part of the noise, hence part of the image → <b>less diversity</b>. Negligible on a 64×64×4 latent; on our 32×32 noise it fixes 7–17 % of the coefficients (see the digit histogram).</li>
+      </ul>
+      <div class="box warn small"><p><b>Regeneration attack</b> (Zhao et al., 2023): add noise, denoise with any diffusion model → most invisible watermarks are removed while the image barely changes.</p></div>
+    </div>
+    <div class="w-treering" data-n="200"></div>
+  </div>
+</section>
+
+<section>
+  <h2>Provenance and the arms race</h2>
+  <div class="cols">
+    <div>
+      <ul class="small">
+        <li><b>Detection is not enough</b>: passive detectors decay with each new generator; watermarks only cover cooperative providers and can be removed — or <em>forged</em> on real images.</li>
+        <li>Other <b>watermarks</b>: Stable Signature (Fernandez et al., 2023) fine-tunes the latent decoder so that every output carries a bit string read by a fixed extractor; SynthID (Google DeepMind) in production.</li>
+        <li><b>Provenance</b>: authenticate the real instead of hunting the fake. <b>C2PA</b> content credentials: a cryptographically signed manifest (capture device, edits, AI use) attached to the file — but stripped by many platforms, and absent from legacy images.</li>
+        <li><b>Regulation</b>: the EU AI Act (art. 50) requires synthetic content to be marked in a machine-readable way and deepfakes to be disclosed.</li>
+      </ul>
+    </div>
+    <div>
+      <div class="box">
+        <p><b>Take-away for detection</b></p>
+        <ul class="small">
+          <li>Check the data format before trusting any accuracy.</li>
+          <li>Report generalisation to <em>unseen</em> generators and robustness to compression.</li>
+          <li>Combine cues: residuals, learned features, model-based reconstruction, watermarks, provenance.</li>
+          <li>Any public detector can be used as a discriminator to train the next generator: an arms race.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ====================================================================== WRAP-UP -->
+<section>
+  <section>
+    <h2>Key takeaways</h2>
+    <ul class="small" style="font-size:.85em">
+      <li>Generating = turning <span class="n">simple noise</span> into <span class="d">data samples</span>; AE and GAN do it in one pass, with their limitations.</li>
+      <li>Diffusion: <b>learn to denoise at every level</b> $\alpha$, then <b>iterate</b>; the network (a U-Net) must be given $\alpha$.</li>
+      <li>α-(de)blending: $x_\alpha=(1-\alpha)x_0+\alpha x_1$, ODE $dx_\alpha=(\bar x_1-\bar x_0)d\alpha$, loss = <b>regression of $x_1-x_0$</b>, whose ℓ² minimiser is the posterior mean.</li>
+      <li>The trajectory is <b>curved</b> because the network learns the mean of an ambiguous posterior; hence: several steps, solvers, reflow.</li>
+      <li>Same idea under several names: DDIM, flow matching, rectified flow; with Gaussian noise the denoiser is a <b>score</b>. The choice of target ($\bar x_0$, $\bar x_1$, $\bar x_1-\bar x_0$) changes the loss <b>weighting</b> and the <b>stability</b>.</li>
+      <li>Sampling can be deterministic (ODE, η = 0) or stochastic (DDPM, η = 1); guidance trades diversity for fidelity.</li>
+      <li>Evaluate distributions, not images: FID, precision (quality) / recall (diversity) — and keep an eye on biases and memorisation.</li>
+      <li>Detecting generated images: residual fingerprints, learned detectors and model-based reconstruction each work in a closed world and generalise poorly; invertible diffusion enables watermarks in the noise, which regeneration can remove.</li>
+    </ul>
+  </section>
+  <section>
+    <h2>References (1/2): models</h2>
+    <ul class="small" style="font-size:.66em">
+      <li>Heitz, Belcour, Chambon. <em>Iterative α-(de)Blending: a Minimalist Deterministic Diffusion Model.</em> SIGGRAPH 2023. arXiv:2305.03486</li>
+      <li>Ho, Jain, Abbeel. <em>Denoising Diffusion Probabilistic Models.</em> NeurIPS 2020 · Song, Meng, Ermon. <em>DDIM.</em> ICLR 2021 · Song et al. <em>Score-Based Generative Modeling through SDEs.</em> ICLR 2021</li>
+      <li>Ronneberger, Fischer, Brox. <em>U-Net: Convolutional Networks for Biomedical Image Segmentation.</em> MICCAI 2015 · Peebles &amp; Xie. <em>Scalable Diffusion Models with Transformers (DiT).</em> ICCV 2023</li>
+      <li>Goodfellow et al. <em>Generative Adversarial Nets.</em> 2014 · Kingma &amp; Welling. <em>Auto-Encoding Variational Bayes.</em> 2014 · Vincent. <em>A Connection Between Score Matching and Denoising Autoencoders.</em> 2011</li>
+      <li>Dinh, Sohl-Dickstein, Bengio. <em>Density Estimation using Real NVP.</em> ICLR 2017 · Kingma &amp; Dhariwal. <em>Glow.</em> NeurIPS 2018 · van den Oord et al. <em>Pixel Recurrent Neural Networks.</em> ICML 2016 · Yu et al. <em>Parti.</em> 2022</li>
+      <li>Lipman et al. <em>Flow Matching for Generative Modeling.</em> 2022 · Liu et al. <em>Flow Straight and Fast (Rectified Flow).</em> 2022 · Albergo &amp; Vanden-Eijnden. <em>Building Normalizing Flows with Stochastic Interpolants.</em> 2022 · Esser et al. <em>Scaling Rectified Flow Transformers (SD3).</em> 2024</li>
+      <li>Rombach et al. <em>High-Resolution Image Synthesis with Latent Diffusion Models.</em> CVPR 2022 · Karras et al. <em>Elucidating the Design Space of Diffusion-Based Generative Models.</em> 2022 · Ho &amp; Salimans. <em>Classifier-Free Diffusion Guidance.</em> 2022 · Salimans &amp; Ho. <em>Progressive Distillation.</em> 2022 · Dhariwal &amp; Nichol. <em>Diffusion Models Beat GANs.</em> 2021</li>
+    </ul>
+  </section>
+  <section>
+    <h2>References (2/2): evaluation and detection</h2>
+    <ul class="small" style="font-size:.66em">
+      <li>Heusel et al. <em>GANs Trained by a Two Time-Scale Update Rule… (FID).</em> NeurIPS 2017 · Kynkäänniemi et al. <em>Improved Precision and Recall Metric for Assessing Generative Models.</em> NeurIPS 2019 · Efron. <em>Tweedie's Formula and Selection Bias.</em> JASA 2011</li>
+      <li>Lukáš, Fridrich, Goljan. <em>Digital Camera Identification from Sensor Pattern Noise.</em> IEEE TIFS 2006 · Marra et al. <em>Do GANs Leave Artificial Fingerprints?</em> MIPR 2019 · Durall, Keuper, Keuper. <em>Watch your Up-Convolution.</em> CVPR 2020 · Frank et al. <em>Leveraging Frequency Analysis for Deep Fake Image Recognition.</em> ICML 2020</li>
+      <li>Wang et al. <em>CNN-Generated Images Are Surprisingly Easy to Spot… for Now.</em> CVPR 2020 · Chai et al. <em>What Makes Fake Images Detectable?</em> ECCV 2020 · Ojha, Li, Lee. <em>Towards Universal Fake Image Detectors (UnivFD).</em> CVPR 2023 · Corvi et al. <em>On the Detection of Synthetic Images Generated by Diffusion Models.</em> ICASSP 2023 · Cozzolino et al. <em>Zero-Shot Detection of AI-Generated Images (ZED).</em> ECCV 2024 · Grommelt et al. <em>Fake or JPEG? Revealing Common Biases in Generated Image Detection Datasets.</em> 2024</li>
+      <li>Fernandez et al. <em>The Stable Signature.</em> ICCV 2023 · Zhao et al. <em>Invisible Image Watermarks Are Provably Removable Using Generative AI.</em> 2023 · C2PA. <em>Content Credentials technical specification.</em></li>
+      <li>Ricker, Lukovnikov, Fischer. <em>AEROBLADE.</em> CVPR 2024 · Wang et al. <em>DIRE for Diffusion-Generated Image Detection.</em> ICCV 2023 · Wen et al. <em>Tree-Ring Watermarks.</em> NeurIPS 2023 · Carlini et al. <em>Extracting Training Data from Diffusion Models.</em> USENIX Security 2023</li>
+    </ul>
+  </section>
+</section>
+
+</div></div>
+
+<script src="vendor/reveal/dist/reveal.js"></script>
+<script src="vendor/reveal/plugin/notes/notes.js"></script>
+<script src="vendor/reveal/plugin/math/math.js"></script>
+<script src="deck.js"></script>
+<script>
+  Reveal.initialize({
+    width: 1280, height: 720, margin: 0.03, center: false, hash: true, hashOneBasedIndex: true,
+    slideNumber: 'h.v', pdfSeparateFragments: false, transition: 'none', backgroundTransition: 'none', controls: true, progress: true,
+    katex: { local: 'vendor/katex' },
+    plugins: [RevealMath.KaTeX, RevealNotes]
+  });
+  Reveal.on('ready', () => window.DeckBoot && window.DeckBoot());
+</script>
+</body>
+</html>
